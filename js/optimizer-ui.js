@@ -13,7 +13,7 @@ const OptimizerUI = (() => {
   // Default values (must match paramRow defaults below)
   const PARAM_DEFAULTS = {
     targetGrade: 7,
-    vertexSpacing: 10,
+    vertexSpacing: 5,
     maxDrift: 200,
     stepSize: 0.3,
     wElev: 7.0,
@@ -82,8 +82,8 @@ const OptimizerUI = (() => {
                 'Push force between non-adjacent segments. Prevents the trail from crossing over itself or bunching up in switchbacks.')}
 
               <div class="opt-group-header">Geometry</div>
-              ${paramRow('vertexSpacing', 'Vertex Spacing', 2, 20, 1, 10, 'm',
-                'Distance between densified vertices. Smaller = more vertices and finer control, but slower. 5-10m works for most trails.')}
+              ${paramRow('vertexSpacing', 'Vertex Spacing', 2, 20, 1, 5, 'm',
+                'Distance between densified vertices. Smaller = more vertices and finer control, but slower. 5 m matches the R reference; 10 m runs about twice as fast but leaves more zigzag.')}
               ${paramRow('maxDrift', 'Max Drift', 50, 500, 10, 200, 'm',
                 'Maximum distance any vertex can move from its original position. Acts as a corridor constraint to keep the trail near its original alignment.')}
               ${paramRow('minSeparation', 'Min Separation', 10, 100, 5, 40, 'm',

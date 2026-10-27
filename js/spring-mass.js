@@ -17,7 +17,7 @@ const SpringMass = (() => {
     targetGrade:    0.07,
     maxGrade:       0.20,   // used by Phase 2 grade redistribution
     gradeWindow:    40,     // rolling window in meters for Phase 2
-    vertexSpacing:  10,
+    vertexSpacing:  5,
     maxDrift:       200,
     stepSize:       0.3,
     maxIter:        2000,
@@ -160,7 +160,8 @@ const SpringMass = (() => {
   function runBatch(coords, coordsOrig, n, targetElev, raster, params, batchSize) {
     const { stepSize, wElev, wAttract, wSmooth, wRepel,
             minSeparation, repelSkip, repelRadius, maxDrift } = params;
-    const idealLength = params._idealLength;
+    const freeIdeal = params._freeIdeal;
+    const frozenLength = params._frozenLength;
     const idealSpacing = params._idealSpacing;
     const frozen = params._frozenFlags;
 
@@ -168,7 +169,8 @@ const SpringMass = (() => {
 
     for (let b = 0; b < batchSize; b++) {
       currentLen = trailLength(coords, n);
-      const lenRatio = currentLen / idealLength;
+      // Frozen sections cannot change length, so compare only the free part
+      const lenRatio = (currentLen - frozenLength) / freeIdeal;
       const wAttractDyn = wAttract * Math.max(0.1, Math.min(3.0, lenRatio));
 
       // Force accumulator (flat: [fx0,fy0, fx1,fy1, ...])
@@ -536,10 +538,28 @@ const SpringMass = (() => {
       console.log(`[SpringMass] Piecewise target elevation: ${anchors.length} anchor points`);
     }
 
+    // Length the free sections should reach: their own climb at target grade.
+    // Frozen sections keep their length, so the full ideal adds it back.
+    let freeIdeal = idealLength, frozenLength = 0;
+    if (anchors.length > 2) {
+      let freeElev = 0;
+      for (let a = 0; a < anchors.length - 1; a++) {
+        if (anchors[a + 1].idx - anchors[a].idx > 1) freeElev += Math.abs(anchors[a + 1].elev - anchors[a].elev);
+      }
+      if (freeElev >= 1) freeIdeal = freeElev / P.targetGrade;
+      for (let j = 1; j < n; j++) {
+        if (frozenFlags[j] && frozenFlags[j - 1]) {
+          frozenLength += Math.hypot(flatCoords[j * 2] - flatCoords[(j - 1) * 2],
+                                     flatCoords[j * 2 + 1] - flatCoords[(j - 1) * 2 + 1]);
+        }
+      }
+    }
+
     // Internal params for batch runner
     const batchParams = {
       ...P,
-      _idealLength: idealLength,
+      _freeIdeal: freeIdeal,
+      _frozenLength: frozenLength,
       _idealSpacing: idealSpacing,
       _frozenFlags: frozenFlags
     };
@@ -586,7 +606,7 @@ const SpringMass = (() => {
         if (result.mse < bestMse) bestMse = result.mse;
 
         // Explosion detection
-        if (iter > P.batchSize * 2 && (result.mse > bestMse * 10 || result.length > idealLength * 3)) {
+        if (iter > P.batchSize * 2 && (result.mse > bestMse * 10 || result.length - frozenLength > freeIdeal * 3)) {
           console.log(`[SpringMass] Explosion at iter ${iter} (MSE: ${result.mse.toFixed(1)}, best: ${bestMse.toFixed(1)})`);
           exploded = true;
           break;
@@ -680,7 +700,7 @@ const SpringMass = (() => {
         iterations: totalIter,
         origLength,
         origGrade: elevChange / origLength,
-        idealLength,
+        idealLength: freeIdeal + frozenLength,
         elevChange
       }
     };
