@@ -17,14 +17,6 @@ fi
 
 echo "Using Python: $PY"
 
-# Check for GDAL tools (optional, needed for .gpkg files)
-if ! command -v ogrinfo &>/dev/null; then
-    echo "WARNING: GDAL tools (ogrinfo/ogr2ogr) not found."
-    echo "  .gpkg file support will be unavailable."
-    echo "  Install via: brew install gdal  OR  sudo apt install gdal-bin"
-    echo ""
-fi
-
 PORT=8080
 echo "Opening http://localhost:$PORT"
 

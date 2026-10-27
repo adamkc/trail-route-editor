@@ -123,8 +123,7 @@ The app opens at http://localhost:8080 (or the next free port up to 8089).
 To test exactly what the hosted site does (no server API), serve the folder statically, for example `python -m http.server 8766 --directory trail-route-editor`.
 
 ### Requirements for the local server
-- Python 3.8+ (bundled with QGIS, or from python.org)
-- GDAL/OGR tools (`ogrinfo`, `ogr2ogr`), only for the GeoPackages in the server's file list: QGIS or OSGeo4W on Windows, `brew install gdal` on macOS, `sudo apt install gdal-bin` on Linux
+- Python 3.8+ (bundled with QGIS, or from python.org). Nothing else: GeoPackages are read in the browser, the same as on the hosted site.
 
 ## Files
 
@@ -138,7 +137,7 @@ To test exactly what the hosted site does (no server API), serve the folder stat
 trail-route-editor/
   index.html              Page and toolbar
   css/style.css           Styles
-  serve.py                Optional local server (file listing, GeoPackage conversion)
+  serve.py                Optional local server (project file listing)
   js/
     app.js                App flow: loading, projects/autosave, terrain, dialogs
     projection.js         WGS84 <-> working UTM zone (follows the DEM)
