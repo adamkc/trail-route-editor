@@ -8,7 +8,7 @@
 (async function() {
   const status = (msg) => {
     const el = document.getElementById('status-bar');
-    if (el) el.textContent = msg;
+    if (el) { el.textContent = msg; el.title = msg; }
     console.log('[app]', msg);
   };
 
@@ -21,6 +21,7 @@
   let projectName = null;
   let isDemo = false;          // showing the untouched demo trails
   let lastSavedKey = null, demoKey = null, autosaveFailed = false;
+  let drainageActive = false;  // drainage zones shown for the selected trail
 
   const hasTerrain = () => RoiSampler.isLoaded();
 
@@ -230,9 +231,7 @@
     VertexEditor.setFrozenState({});
     loadTrailsIntoApp({ type: 'FeatureCollection', features: [] });
     initEditor(trailData);
-    ProfileCharts.clear();
-    StatsPanel.clear();
-    TrailMap.clearGradeSegments();
+    clearTrailViews();
   }
 
   function startAutosave() {
@@ -777,23 +776,32 @@
 
   // ==== Event handlers ====
 
+  function clearDrainage() {
+    if (!drainageActive) return;
+    TrailMap.clearDrainageZones();
+    ProfileCharts.clearDrainageZones();
+    drainageActive = false;
+    document.getElementById('btn-drainage').classList.remove('active');
+  }
+
+  /** Clear everything drawn for a single trail (charts, grade colors, drainage). */
+  function clearTrailViews() {
+    clearDrainage();
+    StatsPanel.clear();
+    ProfileCharts.clear();
+    ComparisonChart.clear();
+    TrailMap.clearGradeSegments();
+    TabController.setTabEnabled('comparison', false);
+  }
+
   selector.addEventListener('change', (e) => {
     const name = e.target.value;
     VertexEditor.selectTrail(name === '__all__' ? null : name);
     TrailMap.highlightTrail(name);
     // Clear drainage when switching trails
-    if (drainageActive) {
-      TrailMap.clearDrainageZones();
-      ProfileCharts.clearDrainageZones();
-      drainageActive = false;
-      document.getElementById('btn-drainage').classList.remove('active');
-    }
+    clearDrainage();
     if (name === '__all__') {
-      StatsPanel.clear();
-      ProfileCharts.clear();
-      ComparisonChart.clear();
-      TrailMap.clearGradeSegments();
-      TabController.setTabEnabled('comparison', false);
+      clearTrailViews();
     } else {
       showTrailData(name);
     }
@@ -1142,22 +1150,25 @@
       status('Select a specific trail first');
       return;
     }
-    const spacingStr = prompt('Vertex spacing (meters):', '10');
+    const ft = Units.isImperial();
+    const spacingStr = prompt(`Vertex spacing (${ft ? 'feet' : 'meters'}):`, ft ? '33' : '10');
     if (!spacingStr) return;
-    const spacing = parseFloat(spacingStr);
+    const entered = parseFloat(spacingStr);
+    const spacing = ft ? entered * 0.3048 : entered;
     if (isNaN(spacing) || spacing < 1) {
       status('Invalid spacing');
       return;
     }
+    const spacingLabel = `${spacingStr.trim()} ${ft ? 'ft' : 'm'}`;
     const trail = trailData.features.find(f =>
       (f.properties.Name || f.properties.name) === name);
     if (!trail) return;
     const oldCount = trail.geometry.coordinates.length;
-    status(`Densifying ${name} to ${spacing}m spacing...`);
+    status(`Densifying ${name} to ${spacingLabel} spacing...`);
     const newCount = await VertexEditor.densifyTrail(name, spacing);
     if (newCount > 0) {
       showTrailData(name);
-      status(`Densified: ${oldCount} → ${newCount} vertices (${spacing}m spacing)`);
+      status(`Densified: ${oldCount} → ${newCount} vertices (${spacingLabel} spacing, Ctrl+Z to undo)`);
     }
   });
 
@@ -1187,14 +1198,10 @@
   });
 
   // ── Drainage Analysis ──
-  let drainageActive = false;
   document.getElementById('btn-drainage').addEventListener('click', async () => {
     const btnDrainage = document.getElementById('btn-drainage');
     if (drainageActive) {
-      TrailMap.clearDrainageZones();
-      ProfileCharts.clearDrainageZones();
-      drainageActive = false;
-      btnDrainage.classList.remove('active');
+      clearDrainage();
       status('Drainage analysis cleared');
       return;
     }
@@ -1219,7 +1226,7 @@
     drainageActive = true;
     btnDrainage.classList.add('active');
     const totalLen = zones.reduce((s, z) => s + z.length, 0);
-    status(`Found ${zones.length} drainage zone${zones.length !== 1 ? 's' : ''} (${totalLen.toFixed(0)}m total)`);
+    status(`Found ${zones.length} drainage zone${zones.length !== 1 ? 's' : ''} (${Units.fmtLen(totalLen)} total)`);
   });
 
   // ── Add Waypoint ──
@@ -1231,6 +1238,7 @@
       btnWP.classList.remove('active');
       status('Waypoint placement stopped');
     } else {
+      if (DrawRoute.isActive()) DrawRoute.cancel();
       Waypoints.startPlacing();
       btnWP.textContent = 'Stop Placing';
       btnWP.classList.add('active');
@@ -1247,6 +1255,7 @@
     }
     const name = prompt('Enter a name for the new route:');
     if (!name || !name.trim()) return;
+    if (Waypoints.isPlacing()) document.getElementById('btn-waypoint').click();
     const trimName = name.trim();
 
     if (trailNames.includes(trimName)) {
@@ -1314,10 +1323,25 @@
     selector.value = '__all__';
     VertexEditor.selectTrail(null);
     TrailMap.updateTrailColors(trailData);
-    ProfileCharts.clear();
-    StatsPanel.clear();
+    clearTrailViews();
     status(`Route "${name}" deleted`);
   });
+
+  // Callback when an aborted or failed optimizer run leaves no "- Optimized" trail
+  window._onOptimizerRemoved = (removedName, fallbackName) => {
+    const idx = trailNames.indexOf(removedName);
+    if (idx >= 0) trailNames.splice(idx, 1);
+    const optEl = Array.from(selector.options).find(o => o.value === removedName);
+    if (optEl) selector.removeChild(optEl);
+    trailData = VertexEditor.getTrailData();
+    TrailMap.updateTrailColors(trailData);
+    if (fallbackName && trailNames.includes(fallbackName)) {
+      selector.value = fallbackName;
+      VertexEditor.selectTrail(fallbackName);
+      TrailMap.highlightTrail(fallbackName);
+      showTrailData(fallbackName);
+    }
+  };
 
   // Callback when optimizer finishes
   window._onOptimizerDone = (newTrailName) => {

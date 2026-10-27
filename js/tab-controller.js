@@ -45,6 +45,7 @@ const TabController = (() => {
     if (btn) {
       btn.classList.toggle('disabled', !enabled);
     }
+    if (!enabled && activeTab === tabName) switchTo('elevation');
   }
 
   function getActiveTab() {

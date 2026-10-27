@@ -143,7 +143,14 @@ const OptimizerUI = (() => {
     });
 
     // Close
-    overlay.querySelector('#opt-close').addEventListener('click', () => close(overlay));
+    overlay.querySelector('#opt-close').addEventListener('click', () => {
+      if (running) {
+        abortFlag = true;
+        overlay.dataset.closeWhenDone = '1';
+      } else {
+        close(overlay);
+      }
+    });
     overlay.querySelector('#opt-cancel').addEventListener('click', () => {
       if (running) {
         abortFlag = true;
@@ -258,8 +265,15 @@ const OptimizerUI = (() => {
     const savedElevs = [...origElevs];
 
     // Create a temporary "preview" trail for live animation
-    // Remove any existing optimized trail first (from a previous "Run Again")
+    // Remove any existing optimized trail first (from a previous "Run Again"),
+    // keeping a copy to restore if this run is aborted or fails
     const previewName = trailName + ' - Optimized';
+    const prevFeature = VertexEditor.getTrailFeature(previewName);
+    const prev = prevFeature ? {
+      coords: prevFeature.geometry.coordinates.map(c => [...c]),
+      elevs: [...(VertexEditor.getElevations(previewName) || prevFeature.geometry.coordinates.map(() => null))],
+      frozenCoords: lastFrozenCoords
+    } : null;
     VertexEditor.removeTrailFeature(previewName);
     VertexEditor.addTrailFeature(previewName, savedCoords.map(c => [...c]));
     // Immediately select and highlight the new preview trail
@@ -293,10 +307,8 @@ const OptimizerUI = (() => {
       lastFrozenCoords = result.frozenCoords || null;
 
       if (result.aborted) {
-        // Remove the preview trail
-        VertexEditor.removeTrailFeature(previewName);
-        progressText.textContent = 'Aborted — preview removed';
-        lastFrozenCoords = null;
+        restorePrevious(trailName, previewName, prev);
+        progressText.textContent = prev ? 'Aborted — previous result kept' : 'Aborted — preview removed';
       } else {
         // Finalize the optimized trail with proper coords + elevations
         VertexEditor.setTrailCoords(previewName, result.coords, result.elevations, false);
@@ -309,17 +321,32 @@ const OptimizerUI = (() => {
       }
     } catch (err) {
       console.error('[Optimizer]', err);
-      VertexEditor.removeTrailFeature(previewName);
+      restorePrevious(trailName, previewName, prev);
       progressText.textContent = 'Error: ' + err.message;
     }
 
     runBtn.disabled = false;
     runBtn.textContent = 'Run Again';
     cancelBtn.textContent = 'Close';
-    // Enable Phase 2 button
+    // Phase 2 smooths the optimized trail, so it needs one
     const phase2Btn = overlay.querySelector('#opt-phase2');
-    if (phase2Btn) phase2Btn.disabled = false;
+    if (phase2Btn) phase2Btn.disabled = !VertexEditor.getTrailFeature(previewName);
     running = false;
+    if (overlay.dataset.closeWhenDone) close(overlay);
+  }
+
+  /** After an aborted or failed Phase 1: put back the previous optimized trail, or drop the preview. */
+  function restorePrevious(trailName, previewName, prev) {
+    VertexEditor.removeTrailFeature(previewName);
+    if (prev) {
+      VertexEditor.addTrailFeature(previewName, prev.coords);
+      VertexEditor.setTrailCoords(previewName, prev.coords, prev.elevs, false);
+      lastFrozenCoords = prev.frozenCoords;
+      if (window._onOptimizerDone) window._onOptimizerDone(previewName);
+    } else {
+      lastFrozenCoords = null;
+      if (window._onOptimizerRemoved) window._onOptimizerRemoved(previewName, trailName);
+    }
   }
 
   async function runPhase2(overlay, trailName) {
@@ -357,19 +384,20 @@ const OptimizerUI = (() => {
       if (el) lastParams[k] = parseFloat(el.value);
     });
 
-    // Get the optimized trail's current coords + elevations
+    // Phase 2 only ever changes the optimized trail, never the original
     const optimizedName = trailName + ' - Optimized';
-    const trailFeature = VertexEditor.getTrailFeature(optimizedName) || VertexEditor.getTrailFeature(trailName);
+    const trailFeature = VertexEditor.getTrailFeature(optimizedName);
     if (!trailFeature) {
-      progressText.textContent = 'Error: no trail found to smooth';
+      progressText.textContent = 'Run Phase 1 first: Phase 2 smooths the optimized trail';
       running = false;
-      phase2Btn.disabled = false;
+      phase2Btn.disabled = true;
       phase2Btn.textContent = 'Phase 2: Smooth Grades';
       runBtn.disabled = false;
+      cancelBtn.textContent = 'Close';
       return;
     }
 
-    const targetName = trailFeature.properties.Name || trailFeature.properties.name || optimizedName;
+    const targetName = optimizedName;
     const coords = trailFeature.geometry.coordinates.map(c => [c[0], c[1]]);
     const elevs = coords.map(c => RoiSampler.sampleAtLngLat(c[0], c[1]));
 
@@ -391,15 +419,23 @@ const OptimizerUI = (() => {
     try {
       const result = await SpringMass.gradeRedistribute(coords, elevs, params, callbacks, lastFrozenCoords);
 
-      // Update the trail with smoothed coords
-      VertexEditor.setTrailCoords(targetName, result.coords, result.elevations, false);
-      if (window._onOptimizerDone) window._onOptimizerDone(targetName);
+      if (abortFlag) {
+        VertexEditor.setTrailCoordsLive(targetName, coords);
+        progressText.textContent = 'Phase 2 aborted — trail unchanged';
+      } else {
+        // Update the trail with smoothed coords (Ctrl+Z restores the Phase 1 result)
+        VertexEditor.setTrailCoords(targetName, result.coords, result.elevations, true, coords, elevs, 'Phase 2 smoothing');
+        if (window._onOptimizerDone) window._onOptimizerDone(targetName);
 
-      const s = result.stats;
-      progressText.textContent =
-        `Phase 2 done: max seg grade ${(s.maxSegGrade * 100).toFixed(1)}% | length: ${Units.fmtLen(s.length)}`;
+        // Report the same numbers the stats panel shows for the trail
+        const sum = (VertexEditor.getMetrics(targetName) || {}).summary;
+        progressText.textContent = sum
+          ? `Phase 2 done: steepest segment ${sum.max_grade_pct.toFixed(1)}% | length: ${Units.fmtLen(sum.length_m)} (Ctrl+Z to undo)`
+          : 'Phase 2 done';
+      }
     } catch (err) {
       console.error('[Phase2]', err);
+      VertexEditor.setTrailCoordsLive(targetName, coords);
       progressText.textContent = 'Phase 2 error: ' + err.message;
     }
 
@@ -408,6 +444,7 @@ const OptimizerUI = (() => {
     runBtn.disabled = false;
     cancelBtn.textContent = 'Close';
     running = false;
+    if (overlay.dataset.closeWhenDone) close(overlay);
   }
 
   return { show };

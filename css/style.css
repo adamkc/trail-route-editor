@@ -60,8 +60,15 @@ button {
 button:hover { background: #1a4080; }
 button.active { background: #e94560; border-color: #e94560; }
 
+/* Fixed basis so the message length never changes how the toolbar wraps
+   (a wrap moves the map under the cursor); long messages are cut off. */
 #status-bar {
-  margin-left: auto;
+  flex: 1 1 280px;
+  min-width: 0;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   color: #888;
 }

@@ -97,6 +97,24 @@ const VertexEditor = (() => {
     }
   }
 
+  /** True while a click on the map belongs to another tool (drawing a route, placing waypoints). */
+  function otherToolActive() {
+    return (typeof DrawRoute !== 'undefined' && DrawRoute.isActive()) ||
+           (typeof Waypoints !== 'undefined' && Waypoints.isPlacing());
+  }
+
+  /** Keep frozen vertex indices pointing at the same vertices after an insert (+1) or delete (-1) at index. */
+  function shiftFrozen(trailName, index, delta) {
+    const set = frozenSets[trailName];
+    if (!set || set.size === 0) return;
+    const next = new Set();
+    for (const i of set) {
+      if (delta < 0 && i === index) continue;
+      next.add(i >= index ? i + delta : i);
+    }
+    frozenSets[trailName] = next;
+  }
+
   function extractVertices(trailsGeoJson) {
     const features = [];
     for (const feature of trailsGeoJson.features) {
@@ -122,6 +140,7 @@ const VertexEditor = (() => {
 
   function onMouseDown(e) {
     if (e.originalEvent.button !== 0) return; // left click only
+    if (otherToolActive()) return;            // the click places a route point or waypoint
 
     // Only grab visible vertices (skip hidden vertices from non-selected trails)
     const visibleFeatures = e.features.filter(f => f.properties.visible);
@@ -285,6 +304,15 @@ const VertexEditor = (() => {
     if (!trail) return;
 
     const coord = trail.geometry.coordinates[vertexIndex];
+
+    // A click without movement is not an edit: drop its undo entry
+    const last = undoStack[undoStack.length - 1];
+    if (last && last.action === 'move' && last.trailName === trailName && last.vertexIndex === vertexIndex &&
+        last.oldCoord[0] === coord[0] && last.oldCoord[1] === coord[1]) {
+      undoStack.pop();
+      return;
+    }
+
     const elev = RoiSampler.isLoaded() ? RoiSampler.sampleAtLngLat(coord[0], coord[1]) : null;
 
     if (trailElevations[trailName]) {
@@ -295,15 +323,19 @@ const VertexEditor = (() => {
     recomputeTrail(trailName);
     refreshMapSources();
 
-    setStatus(`Moved vertex ${vertexIndex} — elev: ${elev != null ? elev.toFixed(1) + 'm' : 'N/A'}`);
+    setStatus(`Moved vertex ${vertexIndex} — elev: ${elev != null ? Units.fmtElev(elev, 1) : 'N/A'}`);
   }
 
   // ── Right-click handler: delete vertex or add vertex on segment ──
 
   function onRightClick(e) {
     e.preventDefault();
+    if (otherToolActive()) return;
 
     const point = e.point;
+    // Right-click on a waypoint deletes the waypoint (waypoints.js), not the trail under it
+    if (map.getLayer('waypoint-circles') &&
+        map.queryRenderedFeatures(point, { layers: ['waypoint-circles'] }).length > 0) return;
     // First check: did we right-click on an existing vertex?
     const vertexHits = map.queryRenderedFeatures(point, { layers: ['vertex-circles'] });
     if (vertexHits.length > 0) {
@@ -376,6 +408,8 @@ const VertexEditor = (() => {
       trailElevations[trailName].splice(insertIndex, 0, elev);
     }
 
+    shiftFrozen(trailName, insertIndex, +1);
+
     // Push undo entry
     undoStack.push({ action: 'add', trailName, vertexIndex: insertIndex });
 
@@ -383,7 +417,7 @@ const VertexEditor = (() => {
     vertexData = extractVertices(trailData);
     refreshMapSources();
     recomputeTrail(trailName);
-    setStatus(`Added vertex at index ${insertIndex} — elev: ${elev != null ? elev.toFixed(1) + 'm' : 'N/A'}`);
+    setStatus(`Added vertex at index ${insertIndex} — elev: ${elev != null ? Units.fmtElev(elev, 1) : 'N/A'}`);
   }
 
   function deleteVertex(trailName, vertexIndex) {
@@ -399,9 +433,11 @@ const VertexEditor = (() => {
     // Save for undo
     const oldCoord = [...trail.geometry.coordinates[vertexIndex]];
     const oldElev = trailElevations[trailName] ? trailElevations[trailName][vertexIndex] : null;
+    const wasFrozen = !!(frozenSets[trailName] && frozenSets[trailName].has(vertexIndex));
 
     // Remove coordinate
     trail.geometry.coordinates.splice(vertexIndex, 1);
+    shiftFrozen(trailName, vertexIndex, -1);
 
     // Remove elevation
     if (trailElevations[trailName]) {
@@ -409,7 +445,7 @@ const VertexEditor = (() => {
     }
 
     // Push undo entry
-    undoStack.push({ action: 'delete', trailName, vertexIndex, oldCoord, oldElev });
+    undoStack.push({ action: 'delete', trailName, vertexIndex, oldCoord, oldElev, wasFrozen });
 
     // Rebuild vertex features and refresh
     vertexData = extractVertices(trailData);
@@ -518,7 +554,7 @@ const VertexEditor = (() => {
       trail.geometry.coordinates[entry.vertexIndex] = entry.oldCoord;
       updateVertexPosition(entry.trailName, entry.vertexIndex, entry.oldCoord);
       // Restore elevation
-      if (trailElevations[entry.trailName] && entry.oldElev != null) {
+      if (trailElevations[entry.trailName]) {
         trailElevations[entry.trailName][entry.vertexIndex] = entry.oldElev;
       }
       setStatus(`Undone move of vertex ${entry.vertexIndex} on ${entry.trailName}`);
@@ -529,14 +565,20 @@ const VertexEditor = (() => {
       if (trailElevations[entry.trailName]) {
         trailElevations[entry.trailName].splice(entry.vertexIndex, 1);
       }
+      shiftFrozen(entry.trailName, entry.vertexIndex, -1);
       vertexData = extractVertices(trailData);
       setStatus(`Undone add of vertex ${entry.vertexIndex} on ${entry.trailName}`);
 
     } else if (entry.action === 'delete') {
       // Undo delete → re-insert the removed vertex
       trail.geometry.coordinates.splice(entry.vertexIndex, 0, entry.oldCoord);
-      if (trailElevations[entry.trailName] && entry.oldElev != null) {
+      if (trailElevations[entry.trailName]) {
         trailElevations[entry.trailName].splice(entry.vertexIndex, 0, entry.oldElev);
+      }
+      shiftFrozen(entry.trailName, entry.vertexIndex, +1);
+      if (entry.wasFrozen) {
+        if (!frozenSets[entry.trailName]) frozenSets[entry.trailName] = new Set();
+        frozenSets[entry.trailName].add(entry.vertexIndex);
       }
       vertexData = extractVertices(trailData);
       setStatus(`Undone delete of vertex ${entry.vertexIndex} on ${entry.trailName}`);
@@ -545,8 +587,9 @@ const VertexEditor = (() => {
       // Undo optimize → restore entire coord + elev arrays
       trail.geometry.coordinates = entry.oldCoords;
       trailElevations[entry.trailName] = entry.oldElevs;
+      if (entry.oldFrozen) frozenSets[entry.trailName] = new Set(entry.oldFrozen);
       vertexData = extractVertices(trailData);
-      setStatus(`Undone optimization of ${entry.trailName}`);
+      setStatus(`Undone ${entry.label || 'optimization'} of ${entry.trailName}`);
     }
 
     refreshMapSources();
@@ -557,21 +600,23 @@ const VertexEditor = (() => {
    * Replace trail coords + elevations (used by optimizer).
    * If pushUndo is true, saves old state for Ctrl+Z.
    */
-  function setTrailCoords(trailName, newCoords, newElevs, pushUndo, oldCoords, oldElevs) {
+  function setTrailCoords(trailName, newCoords, newElevs, pushUndo, oldCoords, oldElevs, label) {
     const trail = findTrail(trailName);
     if (!trail) return;
 
     if (pushUndo && oldCoords && oldElevs) {
       undoStack.push({
         action: 'optimize',
+        label,
         trailName,
         oldCoords: oldCoords.map(c => [...c]),
-        oldElevs: [...oldElevs]
+        oldElevs: [...oldElevs],
+        oldFrozen: frozenSets[trailName] ? [...frozenSets[trailName]] : null
       });
     }
 
     trail.geometry.coordinates = newCoords.map(c => [...c]);
-    trailElevations[trailName] = [...newElevs];
+    trailElevations[trailName] = newElevs ? [...newElevs] : newCoords.map(() => null);
 
     vertexData = extractVertices(trailData);
     refreshMapSources();
@@ -715,7 +760,7 @@ const VertexEditor = (() => {
 
   function setStatus(msg) {
     const el = document.getElementById('status-bar');
-    if (el) el.textContent = msg;
+    if (el) { el.textContent = msg; el.title = msg; }
   }
 
   function getTrailFeature(name) {
@@ -766,8 +811,13 @@ const VertexEditor = (() => {
       newElevs = RoiSampler.sampleBatch(newCoords);
     }
 
-    // Update trail with new coords (this handles undo, metrics, etc.)
-    setTrailCoords(trailName, newCoords, newElevs, true);
+    // Replace the trail; Ctrl+Z restores the old vertices. Frozen indices refer
+    // to the old vertices, so they are cleared (undo brings them back).
+    const oldElevs = trailElevations[trailName] || coords.map(() => null);
+    setTrailCoords(trailName, newCoords, newElevs, true, coords, oldElevs, 'densify');
+    if (frozenSets[trailName]) frozenSets[trailName].clear();
+    vertexData = extractVertices(trailData);
+    refreshMapSources();
     return newCoords.length;
   }
 
