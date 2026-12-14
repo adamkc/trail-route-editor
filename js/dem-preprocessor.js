@@ -378,7 +378,8 @@ const DemPreprocessor = (() => {
       crs: Projection.getCrs(),
       sourceCrs: crsInfo ? crsInfo.label : null,
       label: sourceLabel,
-      verticalUnits
+      verticalUnits,
+      terrainTiles: TERRAIN_TILES_VERSION
     });
 
     if (onComplete) onComplete();
@@ -659,6 +660,11 @@ const DemPreprocessor = (() => {
 
   // ── Terrain tile generation ──
 
+  // Stored in each DEM's metadata. Version 1 tiles took the nearest DEM cell,
+  // which repeats rows and columns wherever the DEM is coarser than the tile
+  // (a 10 m DEM at zoom 14) and shows as stripes in the hillshade and 3D view.
+  const TERRAIN_TILES_VERSION = 2;
+
   async function generateTerrainTiles(roi, demId, onProgress) {
     const sw = Projection.utmToWgs84(roi.originX, roi.originY + roi.height * roi.pixelSizeY);
     const ne = Projection.utmToWgs84(roi.originX + roi.width * roi.pixelSizeX, roi.originY);
@@ -672,17 +678,24 @@ const DemPreprocessor = (() => {
       }
     }
 
+    // Each zoom samples the pyramid level whose cells are closest to (not
+    // larger than) the tile's pixel size on the ground
+    const demPx = Math.abs(roi.pixelSizeX);
+    const cosLat = Math.cos((bounds.south + bounds.north) / 2 * Math.PI / 180);
+    const levelFor = z => Math.max(0, Math.floor(Math.log2(40075016.686 * cosLat / (256 * 2 ** z) / demPx)));
+    const elevAt = makeTerrainSampler(roi, levelFor(Math.min(...zooms)));
+
     // Reusable canvas for Terrarium encoding
     const canvas = document.createElement('canvas');
     canvas.width = 256;
     canvas.height = 256;
     const ctx = canvas.getContext('2d');
     let completed = 0;
-    const elevAt = makeGapFilledSampler(roi);
 
     for (const tile of allTiles) {
       const tileKey = `${demId}/${tile.z}/${tile.x}/${tile.y}`;
       const tb = tileBoundsWgs84(tile.z, tile.x, tile.y);
+      const level = levelFor(tile.z);
 
       const imgData = ctx.createImageData(256, 256);
       const px = imgData.data;
@@ -693,9 +706,8 @@ const DemPreprocessor = (() => {
           const lng = tb.west + (tx + 0.5) / 256 * (tb.east - tb.west);
           const [easting, northing] = Projection.wgs84ToUtm(lng, lat);
 
-          const col = Math.floor((easting - roi.originX) / roi.pixelSizeX);
-          const row = Math.floor((northing - roi.originY) / roi.pixelSizeY);
-          const elev = elevAt(col, row);
+          const elev = elevAt((easting - roi.originX) / roi.pixelSizeX,
+                              (northing - roi.originY) / roi.pixelSizeY, level);
 
           // Terrarium encoding
           const encoded = elev + 32768;
@@ -721,13 +733,17 @@ const DemPreprocessor = (() => {
   }
 
   /**
-   * Elevation lookup for terrain tiles that never returns a gap. Positions
-   * outside the raster take the nearest edge cell (the map masks that area,
-   * see TrailMap), and nodata cells are filled from a NaN-aware mean pyramid,
-   * which gives smooth patches instead of streaks or flat plateaus. Without
-   * this, gaps encode as 0 m and render as cliffs in the hillshade and 3D view.
+   * Elevation lookup for terrain tiles that never returns a gap.
+   * sample(x, y, level) takes a position in DEM pixels (0,0 = top-left corner
+   * of the raster) and interpolates bilinearly in pyramid `level`, whose cells
+   * are 2^level x 2^level block means, so a tile pixel draws on an area about
+   * its own size. Positions outside the raster take the nearest edge cell (the
+   * map masks that area, see TrailMap), and nodata cells are filled from the
+   * coarser levels, which gives smooth patches instead of streaks or flat
+   * plateaus. Without this, gaps encode as 0 m and render as cliffs in the
+   * hillshade and 3D view.
    */
-  function makeGapFilledSampler(roi) {
+  function makeTerrainSampler(roi, maxLevel) {
     const { data, width: w, height: h } = roi;
     let sum = 0, cnt = 0, hasGaps = false;
     for (let i = 0; i < data.length; i++) {
@@ -736,75 +752,69 @@ const DemPreprocessor = (() => {
     }
     const fallback = cnt ? sum / cnt : 0;
 
-    // Level k holds 2^k x 2^k block means of valid cells (NaN if none)
-    const levels = [];
-    if (hasGaps) {
-      let prev = data, pw = w, ph = h;
-      while (pw > 1 || ph > 1) {
-        const nw = Math.ceil(pw / 2), nh = Math.ceil(ph / 2);
-        const next = new Float32Array(nw * nh);
-        let gapsLeft = false;
-        for (let y = 0; y < nh; y++) {
-          for (let x = 0; x < nw; x++) {
-            let s = 0, c = 0;
-            for (let dy = 0; dy < 2; dy++) {
-              const yy = 2 * y + dy;
-              if (yy >= ph) continue;
-              for (let dx = 0; dx < 2; dx++) {
-                const xx = 2 * x + dx;
-                if (xx >= pw) continue;
-                const v = prev[yy * pw + xx];
-                if (v === v) { s += v; c++; }
-              }
+    // Level k holds 2^k x 2^k block means of valid cells (NaN if none); level 0
+    // is the raster itself. Built up to maxLevel, and on until no gaps are left.
+    const levels = [{ data, w, h }];
+    let gapsLeft = hasGaps;
+    for (let prev = levels[0]; (levels.length <= maxLevel || gapsLeft) && (prev.w > 1 || prev.h > 1); ) {
+      const { data: pd, w: pw, h: ph } = prev;
+      const nw = Math.ceil(pw / 2), nh = Math.ceil(ph / 2);
+      const next = new Float32Array(nw * nh);
+      gapsLeft = false;
+      for (let y = 0; y < nh; y++) {
+        for (let x = 0; x < nw; x++) {
+          let s = 0, c = 0;
+          for (let dy = 0; dy < 2; dy++) {
+            const yy = 2 * y + dy;
+            if (yy >= ph) continue;
+            for (let dx = 0; dx < 2; dx++) {
+              const xx = 2 * x + dx;
+              if (xx >= pw) continue;
+              const v = pd[yy * pw + xx];
+              if (v === v) { s += v; c++; }
             }
-            if (c) next[y * nw + x] = s / c;
-            else { next[y * nw + x] = NaN; gapsLeft = true; }
           }
+          if (c) next[y * nw + x] = s / c;
+          else { next[y * nw + x] = NaN; gapsLeft = true; }
         }
-        levels.push({ data: next, w: nw, h: nh });
-        prev = next; pw = nw; ph = nh;
-        if (!gapsLeft) break;
       }
+      prev = { data: next, w: nw, h: nh };
+      levels.push(prev);
     }
 
-    // Bilinear sample of level L at the center of cell (col,row) of a grid
-    // `scale` times finer, using only valid cells.
-    function fromLevel(L, col, row, scale) {
-      const fx = (col + 0.5) / scale - 0.5, fy = (row + 0.5) / scale - 0.5;
-      const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
-      let s = 0, ws = 0;
-      for (let k = 0; k < 4; k++) {
-        const xx = Math.min(L.w - 1, Math.max(0, x0 + (k & 1)));
-        const yy = Math.min(L.h - 1, Math.max(0, y0 + (k >> 1)));
-        const wt = ((k & 1) ? tx : 1 - tx) * ((k >> 1) ? ty : 1 - ty);
-        const v = L.data[yy * L.w + xx];
-        if (wt > 0 && v === v) { s += v * wt; ws += wt; }
-      }
-      return ws > 0 ? s / ws : NaN;
+    // Value of cell (x, y) in level k, clamped to the grid; a gap takes the
+    // coarser level's value at the cell center
+    function cell(k, x, y) {
+      const L = levels[k];
+      x = x < 0 ? 0 : x >= L.w ? L.w - 1 : x;
+      y = y < 0 ? 0 : y >= L.h ? L.h - 1 : y;
+      const v = L.data[y * L.w + x];
+      if (v === v) return v;
+      return k + 1 < levels.length ? bilinear(k + 1, (x + 0.5) / 2 - 0.5, (y + 0.5) / 2 - 0.5) : fallback;
     }
 
-    // Push: fill each level's gaps from the (already filled) coarser level,
-    // coarsest first, so fills blend smoothly instead of stepping between levels
-    for (let k = levels.length - 2; k >= 0; k--) {
-      const L = levels[k], C = levels[k + 1];
+    // Bilinear in level k; x, y in that level's cells, cell centers at integers
+    function bilinear(k, x, y) {
+      const x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0;
+      return (cell(k, x0, y0) * (1 - tx) + cell(k, x0 + 1, y0) * tx) * (1 - ty) +
+             (cell(k, x0, y0 + 1) * (1 - tx) + cell(k, x0 + 1, y0 + 1) * tx) * ty;
+    }
+
+    // Push: fill each coarse level's gaps from the (already filled) level
+    // above it, coarsest first, so a lookup never recurses more than one level
+    for (let k = levels.length - 2; k >= 1; k--) {
+      const L = levels[k];
       for (let y = 0; y < L.h; y++) {
         for (let x = 0; x < L.w; x++) {
           const i = y * L.w + x;
-          if (L.data[i] !== L.data[i]) L.data[i] = fromLevel(C, x, y, 2);
+          if (L.data[i] !== L.data[i]) L.data[i] = bilinear(k + 1, (x + 0.5) / 2 - 0.5, (y + 0.5) / 2 - 0.5);
         }
       }
     }
 
-    return (col, row) => {
-      col = col < 0 ? 0 : col >= w ? w - 1 : col;
-      row = row < 0 ? 0 : row >= h ? h - 1 : row;
-      const v = data[row * w + col];
-      if (v === v) return v;
-      if (levels.length) {
-        const f = fromLevel(levels[0], col, row, 2);
-        if (f === f) return f;
-      }
-      return fallback;
+    return (x, y, level) => {
+      const k = Math.min(level, levels.length - 1), s = 2 ** k;
+      return bilinear(k, x / s - 0.5, y / s - 0.5);
     };
   }
 
@@ -852,6 +862,7 @@ const DemPreprocessor = (() => {
     loadHeader, setVerticalUnits, getVerticalUnits, getExtentGeoJSON, getExtentWgs84,
     trailsInside, extractROI, extractFullExtent, elevationRange, setRoiRaster,
     runPreprocessing, releaseMemory, getDemId, setDemId,
-    tileBoundsWgs84, getTilesForBounds, rasterBoundsWgs84
+    tileBoundsWgs84, getTilesForBounds, rasterBoundsWgs84,
+    generateTerrainTiles, TERRAIN_TILES_VERSION
   };
 })();

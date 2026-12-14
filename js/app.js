@@ -744,6 +744,14 @@
     }
     demLoaded = true;
 
+    // Terrain tiles stored by an older version striped the hillshade for
+    // coarse DEMs; rebuild them once from the stored raster
+    if (meta && meta.terrainTiles !== DemPreprocessor.TERRAIN_TILES_VERSION) {
+      status('Rebuilding terrain tiles…');
+      await DemPreprocessor.generateTerrainTiles(RoiSampler.getFullRaster(), demId);
+      await CacheStore.putMetadata(demId, { ...meta, terrainTiles: DemPreprocessor.TERRAIN_TILES_VERSION });
+    }
+
     // Load aspect grid for optimizer
     await SpringMass.loadAspectGridFromCache(demId);
 
