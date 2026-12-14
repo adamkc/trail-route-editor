@@ -295,6 +295,7 @@
     data = { ...data, features: lineFeatures };
     trailData = data;
     trailNames = [];
+    StatsPanel.clearAll();   // stats come back for every loaded trail once elevations are sampled
 
     // Ensure every feature has a Name property (generate one if missing)
     let unnamedIdx = 0;
@@ -1305,6 +1306,7 @@
     if (!confirm(`Delete route "${name}"? This cannot be undone.`)) return;
 
     VertexEditor.removeTrailFeature(name);
+    StatsPanel.removeTrail(name);
     const idx = trailNames.indexOf(name);
     if (idx >= 0) trailNames.splice(idx, 1);
     const optEl = Array.from(selector.options).find(o => o.value === name);
@@ -1320,6 +1322,7 @@
 
   // Callback when an aborted or failed optimizer run leaves no "- Optimized" trail
   window._onOptimizerRemoved = (removedName, fallbackName) => {
+    StatsPanel.removeTrail(removedName);
     const idx = trailNames.indexOf(removedName);
     if (idx >= 0) trailNames.splice(idx, 1);
     const optEl = Array.from(selector.options).find(o => o.value === removedName);

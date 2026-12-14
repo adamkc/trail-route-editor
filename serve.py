@@ -19,7 +19,8 @@ def find_files(root, extensions):
         dirnames[:] = [d for d in dirnames
                        if d not in SKIP_DIRS and not d.startswith('.')]
         rel = os.path.relpath(dirpath, root)
-        if any(p.startswith('.') for p in rel.split(os.sep)):
+        # rel is '.' for the root itself, whose files are listed too
+        if rel != '.' and any(p.startswith('.') for p in rel.split(os.sep)):
             continue
         for fn in filenames:
             ext = os.path.splitext(fn)[1].lower()
