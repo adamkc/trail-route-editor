@@ -3,7 +3,6 @@ import http.server
 import os
 import sys
 import json
-import subprocess
 
 # web-editor/ is the working directory; project root is one level up
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -34,56 +33,6 @@ def find_files(root, extensions):
                     'dir': os.path.relpath(dirpath, root).replace('\\', '/')
                 })
     return results
-
-
-def list_gpkg_layers(gpkg_path):
-    """List layers in a gpkg file using ogrinfo."""
-    full = os.path.join(PROJECT_ROOT, gpkg_path)
-    if not os.path.isfile(full):
-        return []
-    try:
-        result = subprocess.run(
-            ['ogrinfo', full, '-so', '-q'],
-            capture_output=True, text=True, timeout=10
-        )
-        layers = []
-        for line in result.stdout.strip().split('\n'):
-            line = line.strip()
-            if not line:
-                continue
-            # Format: "1: layername (geometry type)"
-            parts = line.split(':', 1)
-            if len(parts) == 2:
-                name_type = parts[1].strip()
-                lname = name_type.split('(')[0].strip()
-                gtype = ''
-                if '(' in name_type and ')' in name_type:
-                    gtype = name_type.split('(')[1].split(')')[0].strip()
-                layers.append({'name': lname, 'type': gtype})
-        return layers
-    except Exception as e:
-        print("ogrinfo error: %s" % e)
-        return []
-
-
-def gpkg_to_geojson(gpkg_path, layer_name):
-    """Convert a gpkg layer to GeoJSON string using ogr2ogr, reprojecting to WGS84."""
-    full = os.path.join(PROJECT_ROOT, gpkg_path)
-    if not os.path.isfile(full):
-        return None
-    try:
-        result = subprocess.run(
-            ['ogr2ogr', '-f', 'GeoJSON', '-t_srs', 'EPSG:4326',
-             '/vsistdout/', full, layer_name],
-            capture_output=True, text=True, timeout=30
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout
-        print("ogr2ogr stderr: %s" % result.stderr)
-        return None
-    except Exception as e:
-        print("ogr2ogr error: %s" % e)
-        return None
 
 
 class TrailEditorHandler(http.server.SimpleHTTPRequestHandler):
@@ -150,32 +99,7 @@ class TrailEditorHandler(http.server.SimpleHTTPRequestHandler):
                             'all': tif_files})
             return
 
-        # API: list layers in a gpkg
-        if self.path.startswith('/api/gpkg-layers?'):
-            from urllib.parse import parse_qs, urlparse
-            params = parse_qs(urlparse(self.path).query)
-            gpkg_path = params.get('path', [''])[0]
-            layers = list_gpkg_layers(gpkg_path)
-            self.send_json({'layers': layers, 'path': gpkg_path})
-            return
-
-        # API: convert gpkg layer to geojson on the fly
-        if self.path.startswith('/api/gpkg-geojson?'):
-            from urllib.parse import parse_qs, urlparse
-            params = parse_qs(urlparse(self.path).query)
-            gpkg_path = params.get('path', [''])[0]
-            layer = params.get('layer', [''])[0]
-            geojson = gpkg_to_geojson(gpkg_path, layer)
-            if geojson:
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/geo+json')
-                self.end_headers()
-                self.wfile.write(geojson.encode('utf-8'))
-            else:
-                self.send_error(500, 'Failed to convert layer')
-            return
-
-        # API: serve a project file by relative path (for DEM loading)
+        # API: serve a project file by relative path (DEMs, trail files)
         if self.path.startswith('/api/file?'):
             from urllib.parse import parse_qs, urlparse
             params = parse_qs(urlparse(self.path).query)

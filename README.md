@@ -34,7 +34,7 @@ If trails fall outside the processed terrain, a notice on the map lists them and
 - **GeoJSON**: lat/long, or a projected CRS if the file has a `crs` member
 - **KML / KMZ**: Google Earth
 - **Zipped shapefile**: a `.zip` containing `.shp`, `.dbf`, and `.prj` (reprojected from the `.prj`)
-- **GeoPackage**: local server only (needs GDAL)
+- **GeoPackage**: `.gpkg` from QGIS, R (`sf::st_write`), or ArcGIS. If it has several layers, pick one from the list. Coordinates are converted from the layer's coordinate system.
 
 On import, multi-part lines whose parts touch are joined; parts with gaps become separate trails ("Name (part 2)") instead of being joined by a straight jump. Polygons are skipped, duplicate names are made unique, and names are found in common attribute fields (`Name`, `TRAIL_NAME`, `title`, ...). A notice lists anything that was changed. Tick **Add to the trails already loaded** to merge files instead of replacing.
 
@@ -101,14 +101,14 @@ Processed terrain is cached in the browser so a DEM loads instantly next time. *
 Your trails and DEM files are never uploaded. The page does make these requests:
 
 - **USGS** (`elevation.nationalmap.gov`): the bounding box of the area, only when you use Get Terrain
-- **epsg.io**: an EPSG code, only when a DEM or GeoJSON uses a projection the app doesn't have built in (State Plane, for example); the answer is remembered in the browser
+- **epsg.io**: an EPSG code, only when a DEM or trail file uses a projection the app doesn't have built in (State Plane, for example); the answer is remembered in the browser
 - **Esri World Imagery** tiles, only when Satellite is on
-- **CDNs** for the map, chart, projection, GeoTIFF, shapefile, and zip libraries
+- **CDNs** for the map, chart, projection, GeoTIFF, shapefile, zip, and SQLite (GeoPackage) libraries
 - **GoatCounter** page-view analytics (no cookies; skipped on localhost)
 
 ## Local development (with Python server)
 
-The local server adds GeoPackage support and lists project files in the pickers. The app detects whether a server is present and works either way.
+The local server lists project files in the pickers. The app detects whether a server is present and works either way.
 
 **Windows:** double-click `start.bat` (finds Python in QGIS installs first, then system Python). To force a specific Python, edit `start.bat` and uncomment the two lines near the top.
 
@@ -123,8 +123,7 @@ The app opens at http://localhost:8080 (or the next free port up to 8089).
 To test exactly what the hosted site does (no server API), serve the folder statically, for example `python -m http.server 8766 --directory trail-route-editor`.
 
 ### Requirements for the local server
-- Python 3.8+ (bundled with QGIS, or from python.org)
-- GDAL/OGR tools (`ogrinfo`, `ogr2ogr`) for GeoPackage support only: QGIS or OSGeo4W on Windows, `brew install gdal` on macOS, `sudo apt install gdal-bin` on Linux
+- Python 3.8+ (bundled with QGIS, or from python.org). Nothing else: GeoPackages are read in the browser, the same as on the hosted site.
 
 ## Files
 
@@ -138,7 +137,7 @@ To test exactly what the hosted site does (no server API), serve the folder stat
 trail-route-editor/
   index.html              Page and toolbar
   css/style.css           Styles
-  serve.py                Optional local server (file listing, GeoPackage conversion)
+  serve.py                Optional local server (project file listing)
   js/
     app.js                App flow: loading, projects/autosave, terrain, dialogs
     projection.js         WGS84 <-> working UTM zone (follows the DEM)
@@ -150,7 +149,7 @@ trail-route-editor/
     roi-sampler.js        Elevation sampling from processed terrain
     cache-store.js        IndexedDB cache of processed terrain
     session-store.js      Autosave storage
-    trail-import.js       Trail file reading and clean-up
+    trail-import.js       Trail file reading (incl. GeoPackage) and clean-up
     gpx-utils.js          GPX read/write
     kml-utils.js          KML read/write
     export.js             GeoJSON / KML / GPX export
@@ -172,7 +171,7 @@ trail-route-editor/
 - **"Can't use this DEM."** It's NAD27 or a custom projection. Run the `gdalwarp` command shown in the panel, then load the new file.
 - **Grades look about three times too steep.** The DEM is in feet but was processed as meters. Load it again, click Reprocess if asked, and pick feet.
 - **Terrain isn't kept between visits.** The browser's storage is full or blocked (some private windows). Open **Storage** to free space.
-- **GeoPackage files:** need the local server with GDAL. On the hosted site, export to GeoJSON or a zipped shapefile instead.
+- **GeoPackage features missing.** Curved geometry (CompoundCurve, MultiCurve) is skipped and listed in the import notice; convert it to lines in QGIS. A file QGIS still has open may hold recent edits in a separate `-wal` file that the browser can't see; close the project in QGIS first.
 - **Optimizer explodes:** reduce Step Size or increase Max Iterations; it retries with smaller steps automatically.
 - **Map stuck in 3D:** click **Recenter**.
 - **Port in use (local server):** it tries 8080 to 8089, or run `python serve.py 9000`.

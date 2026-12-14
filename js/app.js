@@ -401,10 +401,10 @@
   }
 
   /**
-   * Load trails from server paths OR directly from parsed GeoJSON data.
+   * Load trails from a server GeoJSON path OR directly from parsed GeoJSON data.
    * opts.append adds them to the current trails instead of replacing them.
    */
-  async function loadTrailsFromSource(gpkgPath, geojsonPath, layerName, directData, opts = {}) {
+  async function loadTrailsFromSource(geojsonPath, directData, opts = {}) {
     try {
       let data;
 
@@ -412,17 +412,8 @@
         data = directData;
         status('Loading trails from local file...');
       } else {
-        let url;
-        if (gpkgPath && layerName) {
-          status('Converting ' + layerName + ' from ' + gpkgPath.split('/').pop() + '...');
-          url = '/api/gpkg-geojson?path=' + encodeURIComponent(gpkgPath) +
-                '&layer=' + encodeURIComponent(layerName);
-        } else if (geojsonPath) {
-          status('Loading ' + geojsonPath.split('/').pop() + '...');
-          url = '/api/file?path=' + encodeURIComponent(geojsonPath);
-        }
-
-        const resp = await fetch(url);
+        status('Loading ' + geojsonPath.split('/').pop() + '...');
+        const resp = await fetch('/api/file?path=' + encodeURIComponent(geojsonPath));
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         data = await resp.json();
       }
@@ -821,9 +812,9 @@
 
   // Load Trails button
   document.getElementById('btn-load-trails').addEventListener('click', () => {
-    FilePicker.showTrailPicker((gpkgPath, geojsonPath, layerName, directData, opts) => {
-      loadTrailsFromSource(gpkgPath, geojsonPath, layerName, directData, opts);
-    }, { hasTrails: !!(trailData && trailData.features.length) });
+    FilePicker.showTrailPicker((geojsonPath, directData, opts) => {
+      loadTrailsFromSource(geojsonPath, directData, opts);
+    },{ hasTrails: !!(trailData && trailData.features.length) });
   });
 
   // Load DEM button — passes fileSize for preprocessing decision

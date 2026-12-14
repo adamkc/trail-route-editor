@@ -12,6 +12,7 @@ const FilePicker = (() => {
   const body = () => document.getElementById('modal-body');
   let initialized = false;
   let serverAvailable = null; // null = unknown, true/false after probe
+  let cancelChoice = null;    // ends a pending GeoPackage layer choice when the modal closes
 
   function ensureInit() {
     if (initialized) return;
@@ -39,7 +40,10 @@ const FilePicker = (() => {
   function close() {
     overlay().classList.add('hidden');
     body().innerHTML = '';
+    if (cancelChoice) cancelChoice();
   }
+
+  const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   /** Probe once to check if the local server is running */
   async function checkServer() {
@@ -60,8 +64,8 @@ const FilePicker = (() => {
 
   /**
    * Show trail file picker.
-   * Callback: onSelect(gpkgPath, geojsonPath, layerName, directData, opts)
-   *   Server mode:     paths for GeoPackage / GeoJSON, or directData for KML/GPX
+   * Callback: onSelect(geojsonPath, directData, opts)
+   *   Server mode:     path for GeoJSON, or directData for GeoPackage/KML/GPX
    *   Serverless mode: directData = parsed (not yet normalized) GeoJSON
    *   opts: { append, fileName }
    */
@@ -96,7 +100,7 @@ const FilePicker = (() => {
 
       let html = appendOptionHtml(hasTrails);
 
-      // GPKG files (need layer selection)
+      // GPKG files (read in the browser; layer list when there are several)
       if (data.gpkg.length > 0) {
         html += '<div class="file-group"><div class="file-group-label">GeoPackage Files</div>';
         for (const f of data.gpkg) {
@@ -159,46 +163,42 @@ const FilePicker = (() => {
               const resp = await fetch('/api/file?path=' + encodeURIComponent(path));
               const geojson = TrailImport.parseText(await resp.text(), type);
               close();
-              onSelect(null, null, null, geojson, opts);
+              onSelect(null, geojson, opts);
             } catch (err) {
               el.style.opacity = '1';
               alert('Failed to load ' + type.toUpperCase() + ': ' + err.message);
             }
           } else if (type === 'geojson') {
             close();
-            onSelect(null, path, null, null, opts);
+            onSelect(path, null, opts);
           } else if (type === 'gpkg') {
             const layerDiv = document.getElementById(el.id + '-layers');
-            if (layerDiv.style.display !== 'none') {
-              layerDiv.style.display = 'none';
-              return;
-            }
+            const wasOpen = layerDiv.style.display !== 'none';
+            if (cancelChoice) cancelChoice();   // collapses whichever layer list is open
+            layerDiv.style.display = 'none';
+            if (wasOpen) return;
             layerDiv.style.display = 'block';
-            layerDiv.innerHTML = '<div class="loading-spinner">Loading layers...</div>';
+            layerDiv.innerHTML = '<div class="loading-spinner">Reading ' + esc(opts.fileName) + '...</div>';
 
-            const resp = await fetch('/api/gpkg-layers?path=' + encodeURIComponent(path));
-            const layerData = await resp.json();
-
-            if (layerData.layers.length === 0) {
-              layerDiv.innerHTML = '<div class="loading-spinner">No layers found</div>';
-              return;
+            let layerName = null;
+            const chooseLayer = async (layers) => {
+              const layer = await chooseGpkgLayer(layerDiv, layers);
+              if (layer) layerName = layer.name;
+              return layer;
+            };
+            try {
+              const resp = await fetch('/api/file?path=' + encodeURIComponent(path));
+              if (!resp.ok) throw new Error('HTTP ' + resp.status);
+              const file = new File([await resp.blob()], opts.fileName);
+              const data = await TrailImport.parseFile(file, { chooseLayer });
+              if (!data) return;   // collapsed the layer list
+              const loadOpts = { append: appendChecked(),
+                                 fileName: layerName ? `${opts.fileName} (${layerName})` : opts.fileName };
+              close();
+              onSelect(null, data, loadOpts);
+            } catch (err) {
+              layerDiv.innerHTML = '<div class="loading-spinner">Error: ' + esc(err.message) + '</div>';
             }
-
-            layerDiv.innerHTML = layerData.layers.map(l =>
-              `<div class="layer-item" data-gpkg="${path}" data-layer="${l.name}">
-                <span class="layer-item-name">${l.name}</span>
-                <span class="layer-item-type">${l.type}</span>
-              </div>`
-            ).join('');
-
-            layerDiv.querySelectorAll('.layer-item').forEach(lel => {
-              lel.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const opts = { append: appendChecked(), fileName: lel.dataset.layer };
-                close();
-                onSelect(lel.dataset.gpkg, null, lel.dataset.layer, null, opts);
-              });
-            });
           }
         });
       });
@@ -216,8 +216,7 @@ const FilePicker = (() => {
         <div class="file-group-label">Select a trail file from your computer</div>
         <p style="color: #999; font-size: 13px; margin: 8px 0 16px;">
           GPX (GPS units, phone apps, Trail Router mobile), GeoJSON, KML/KMZ,
-          or a zipped shapefile (.zip containing .shp, .dbf, and .prj).<br>
-          GeoPackage (.gpkg) files need the local server; export them to GeoJSON instead.
+          GeoPackage (.gpkg), or a zipped shapefile (.zip containing .shp, .dbf, and .prj).
         </p>
         ${appendOptionHtml(hasTrails)}
         <label class="file-upload-btn">
@@ -231,14 +230,49 @@ const FilePicker = (() => {
       const file = input.files[0];
       if (!file) return;
       const opts = { append: appendChecked(), fileName: file.name };
+      const chooseLayer = async (layers) => {
+        body().innerHTML = `
+          <div class="file-group">
+            <div class="file-group-label">${esc(file.name)} has ${layers.length} layers. Pick one:</div>
+            <div class="layer-list" style="margin-left: 0;"></div>
+          </div>`;
+        const layer = await chooseGpkgLayer(body().querySelector('.layer-list'), layers);
+        if (layer) opts.fileName = `${file.name} (${layer.name})`;
+        return layer;
+      };
       try {
-        body().innerHTML = '<div class="loading-spinner">Reading ' + file.name + '...</div>';
-        const data = await TrailImport.parseFile(file);
+        body().innerHTML = '<div class="loading-spinner">Reading ' + esc(file.name) + '...</div>';
+        const data = await TrailImport.parseFile(file, { chooseLayer });
+        if (!data) return;   // closed the layer list
         close();
-        onSelect(null, null, null, data, opts);
+        onSelect(null, data, opts);
       } catch (err) {
-        body().innerHTML = '<div class="loading-spinner">Error: ' + err.message + '</div>';
+        body().innerHTML = '<div class="loading-spinner">Error: ' + esc(err.message) + '</div>';
       }
+    });
+  }
+
+  /**
+   * List a GeoPackage's feature layers in `listEl`; resolves the clicked one,
+   * or null if the modal closes or another layer list replaces this one.
+   */
+  function chooseGpkgLayer(listEl, layers) {
+    if (cancelChoice) cancelChoice();
+    return new Promise(resolve => {
+      const finish = (layer) => { cancelChoice = null; resolve(layer); };
+      cancelChoice = () => { listEl.style.display = 'none'; finish(null); };
+      listEl.innerHTML = layers.map((l, i) => `
+        <div class="layer-item" data-index="${i}">
+          <span class="layer-item-name">${esc(l.name)}</span>
+          <span class="layer-item-type">${esc(l.geometryType)}, ${l.count} feature${l.count === 1 ? '' : 's'}</span>
+        </div>`).join('');
+      listEl.querySelectorAll('.layer-item').forEach(el => {
+        el.addEventListener('click', () => {
+          const layer = layers[+el.dataset.index];
+          listEl.innerHTML = '<div class="loading-spinner">Reading ' + esc(layer.name) + '...</div>';
+          finish(layer);
+        });
+      });
     });
   }
 

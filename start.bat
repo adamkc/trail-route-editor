@@ -48,7 +48,7 @@ if %ERRORLEVEL% equ 0 (
 echo.
 echo ERROR: Python not found.
 echo Install Python from https://www.python.org/downloads/
-echo Or install QGIS which bundles Python + GDAL.
+echo Or install QGIS, which bundles Python.
 echo.
 pause
 exit /b 1
